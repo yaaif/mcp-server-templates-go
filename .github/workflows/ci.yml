@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Test
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test ./...
+          (cd mcpoauth && go test ./...)
+      - name: Build
+        env:
+          CGO_ENABLED: "1"
+        run: go build -o /tmp/template-mcp-server ./cmd/template-mcp-server

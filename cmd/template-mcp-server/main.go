@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yaaif/mcp-server-templates-go/internal/adapters/httpclient"
+	serviceconfig "github.com/yaaif/mcp-server-templates-go/internal/config"
 	"github.com/yaaif/mcp-server-templates-go/internal/domain/tools"
 	"github.com/yaaif/mcp-server-templates-go/internal/platform/config"
 	"github.com/yaaif/mcp-server-templates-go/internal/platform/contextprop"
@@ -26,6 +28,7 @@ import (
 
 func main() {
 	cfg := config.Load()
+	serviceCfg := serviceconfig.Load()
 
 	logger := logging.Configure(logging.Options{
 		ServiceName: cfg.ServiceName,
@@ -47,8 +50,20 @@ func main() {
 		logger.Info("platform OAuth2 client credentials enabled for outbound HTTP")
 	}
 
+	var upstream *httpclient.Client
+	if serviceCfg.UpstreamBaseURL != "" {
+		upstream = httpclient.New(httpclient.Config{
+			BaseURL:          serviceCfg.UpstreamBaseURL,
+			DefaultTenantID:  cfg.DefaultTenantID,
+			StaticAuthToken:  serviceCfg.UpstreamAuthToken,
+			OAuthTokenSource: platformOAuth,
+		})
+		logger.Info("upstream HTTP client enabled", "base_url", serviceCfg.UpstreamBaseURL)
+	}
+
 	registry := tools.NewRegistry(logger, tools.Deps{
-		Logger: logger,
+		Upstream: upstream,
+		Logger:   logger,
 	})
 
 	if observability.EnabledFromEnv() {

@@ -48,12 +48,15 @@ go test ./...
 
 ## Create a new service
 
-1. Copy or clone this repo to your service name.
-2. Rename the module in `go.mod` (for example `github.com/yaaif/my-mcp-service`).
-3. Rename `cmd/template-mcp-server` to `cmd/<service>-mcp-server`.
-4. Replace sample tools in `internal/domain/tools/registry.go` and wire clients via `tools.Deps`.
-5. Add domain config under `internal/config` (see `attendance-mcp-service` in yaaif-platform for a full example).
-6. Update `.env.example`, `Dockerfile`, and CI as needed.
+```bash
+./scripts/rename-service.sh my-domain
+```
+
+Or rename manually (module, `cmd/`, Dockerfile, `.env.example`), then:
+
+1. Replace sample tools in `internal/domain/tools/registry.go` and wire clients via `tools.Deps`.
+2. Extend domain config under `internal/config` (see `attendance-mcp-service` in yaaif-platform).
+3. Remap host port when adding to `docker-compose.mcp.yml` — default `8095` collides with platform `doc-service`.
 
 ## Context headers from agent-service
 
@@ -72,3 +75,16 @@ Set `DEFAULT_TENANT_ID` for local testing without agent-service.
 docker build -t template-mcp-service:local .
 docker run --rm -p 8095:8095 --env-file ./.env template-mcp-service:local
 ```
+
+## AI / IDE guidance
+
+Coding agents should load these files automatically:
+
+| File | Audience |
+|------|----------|
+| [`AGENTS.md`](AGENTS.md) | Codex, Cursor, Gemini (canonical) |
+| [`CLAUDE.md`](CLAUDE.md) | Claude Code |
+| [`GEMINI.md`](GEMINI.md) | Gemini CLI |
+| [`.cursor/rules/mcp-template.mdc`](.cursor/rules/mcp-template.mdc) | Cursor project rules |
+
+They cover project layout, naming conventions, coding standards, Docker, and how to wire the service into yaaif-platform (`docker-compose.mcp.yml`). Compose stub: [`docs/yaaif-compose.snippet.yml`](docs/yaaif-compose.snippet.yml).

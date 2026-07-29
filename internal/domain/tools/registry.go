@@ -68,7 +68,6 @@ func (r *Registry) ToolNames() []string {
 }
 
 func defaultDefinitions(deps Deps) []Definition {
-	_ = deps
 	return []Definition{
 		{
 			Name:        "template_ping",
@@ -105,7 +104,8 @@ func defaultDefinitions(deps Deps) []Definition {
 					message = "pong"
 				}
 				payload := map[string]any{
-					"message": message,
+					"message":             message,
+					"upstream_configured": deps.Upstream != nil,
 				}
 				if tenantID := contextprop.TenantIDFromContext(ctx); tenantID != "" {
 					payload["tenant_id"] = tenantID
