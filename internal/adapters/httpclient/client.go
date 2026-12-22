@@ -1,9 +1,10 @@
+// Package httpclient is a small JSON client for the service your tools call.
 package httpclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,194 +13,163 @@ import (
 	"time"
 
 	"github.com/yaaif/mcp-server-templates-go/internal/platform/contextprop"
-
-	"golang.org/x/oauth2"
-	"yaaif/mcpoauth"
+	"github.com/yaaif/mcp-server-templates-go/internal/platform/toolkit"
 )
 
-// Config holds outbound HTTP client settings for YAAIF core services.
+const (
+	maxResponseBytes = 8 << 20
+	maxAttempts      = 3
+)
+
+// AuthMode selects the credential sent to the upstream service.
+type AuthMode string
+
+const (
+	// AuthNone sends no credential.
+	AuthNone AuthMode = "none"
+	// AuthStatic sends Config.Token: a service credential for an external system.
+	AuthStatic AuthMode = "static"
+	// AuthPlatform sends the tenant API key (ymp-) bound to the request, or
+	// Config.Token. Use it for YAA\F platform APIs.
+	AuthPlatform AuthMode = "platform"
+	// AuthUser sends the end user's own token. Use it only for a service that
+	// accepts tokens issued for YAA\F; calls without a signed-in user fail.
+	AuthUser AuthMode = "user"
+)
+
+// Config holds the client settings.
 type Config struct {
-	BaseURL          string
-	DefaultTenantID  string
-	StaticAuthToken  string
-	OAuthTokenSource oauth2.TokenSource
-	RequireAuth      bool
-	Timeout          time.Duration
+	BaseURL string
+	Auth    AuthMode
+	Token   string
+	Timeout time.Duration
 }
 
-// Client is a minimal JSON HTTP client with tenant and auth propagation.
+// Client calls one upstream service.
 type Client struct {
-	baseURL         string
-	defaultTenantID string
-	staticAuthToken string
-	oauthTS         oauth2.TokenSource
-	requireAuth     bool
-	httpClient      *http.Client
+	base  *url.URL
+	auth  AuthMode
+	token string
+	http  *http.Client
 }
 
-func New(cfg Config) *Client {
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 20 * time.Second
+// New validates cfg and returns a Client.
+func New(cfg Config) (*Client, error) {
+	base, err := url.Parse(cfg.BaseURL)
+	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
+		return nil, fmt.Errorf("upstream base URL %q must be an absolute http(s) URL", cfg.BaseURL)
 	}
-
+	switch cfg.Auth {
+	case AuthNone, AuthPlatform, AuthUser:
+	case AuthStatic:
+		if cfg.Token == "" {
+			return nil, errors.New("static upstream auth needs a token")
+		}
+	default:
+		return nil, fmt.Errorf("unknown upstream auth mode %q", cfg.Auth)
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 20 * time.Second
+	}
 	return &Client{
-		baseURL:         strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		defaultTenantID: strings.TrimSpace(cfg.DefaultTenantID),
-		staticAuthToken: normalizeBearerToken(cfg.StaticAuthToken),
-		oauthTS:         cfg.OAuthTokenSource,
-		requireAuth:     cfg.RequireAuth,
-		httpClient: &http.Client{
-			Timeout: timeout,
+		base:  base,
+		auth:  cfg.Auth,
+		token: cfg.Token,
+		http: &http.Client{
+			Timeout: cfg.Timeout,
+			// A redirect could carry the credential to another host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-	}
+	}, nil
 }
 
-func (c *Client) GetJSON(ctx context.Context, path string, tenantID string, query map[string]string) (any, error) {
-	return c.requestJSON(ctx, http.MethodGet, path, tenantID, query, nil)
-}
+// GetJSON reads path below the base URL into out. Temporary failures are
+// retried, because a GET is safe to repeat. Do not copy that to writes unless
+// the upstream accepts an idempotency key.
+func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, out any) error {
+	endpoint := c.base.JoinPath(path)
+	endpoint.RawQuery = query.Encode()
 
-func (c *Client) PostJSON(ctx context.Context, path string, tenantID string, payload any) (any, error) {
-	return c.requestJSON(ctx, http.MethodPost, path, tenantID, nil, payload)
-}
-
-func (c *Client) requestJSON(
-	ctx context.Context,
-	method string,
-	path string,
-	tenantID string,
-	query map[string]string,
-	payload any,
-) (any, error) {
-	endpoint, err := c.endpoint(path)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(query) > 0 {
-		q := endpoint.Query()
-		for key, value := range query {
-			if strings.TrimSpace(value) == "" {
-				continue
-			}
-			q.Set(key, value)
+	for attempt := 1; ; attempt++ {
+		retry, err := c.getOnce(ctx, endpoint.String(), out)
+		if err == nil || !retry || attempt == maxAttempts {
+			return err
 		}
-		endpoint.RawQuery = q.Encode()
-	}
-
-	var requestBody []byte
-	if payload != nil {
-		requestBody, err = json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("encode request payload: %w", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 200 * time.Millisecond):
 		}
 	}
+}
 
-	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(requestBody))
+func (c *Client) getOnce(ctx context.Context, endpoint string, out any) (retry bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return false, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	if err := c.InjectHeaders(ctx, req, tenantID); err != nil {
-		return nil, err
+	if err := c.authorize(ctx, req); err != nil {
+		return false, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("upstream request failed: %w", err)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return true, upstreamError("the upstream service could not be reached", err)
 	}
 	defer resp.Body.Close()
-
-	responseBody, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return true, upstreamError("the upstream response could not be read", err)
 	}
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, fmt.Errorf("upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return false, toolkit.Errorf(toolkit.CodeNotFound, "the requested record does not exist")
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
+		return false, toolkit.Errorf(toolkit.CodeDenied, "the upstream service refused access")
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		retry = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		// The body goes to the log only: it may hold internal details.
+		return retry, upstreamError(fmt.Sprintf("the upstream service returned HTTP %d", resp.StatusCode), fmt.Errorf("body: %.500s", body))
+	case len(body) > maxResponseBytes:
+		return false, toolkit.Errorf(toolkit.CodeUpstream, "the upstream response is too large; narrow the request")
 	}
-
-	if len(bytes.TrimSpace(responseBody)) == 0 {
-		return map[string]any{"statusCode": resp.StatusCode}, nil
+	if err := json.Unmarshal(body, out); err != nil {
+		return false, upstreamError("the upstream service returned invalid JSON", err)
 	}
-
-	var responsePayload any
-	if err := json.Unmarshal(responseBody, &responsePayload); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return responsePayload, nil
+	return false, nil
 }
 
-func (c *Client) InjectHeaders(ctx context.Context, req *http.Request, tenantID string) error {
-	if req == nil {
-		return fmt.Errorf("request is required")
-	}
-
-	resolvedTenant := c.resolveTenantID(ctx, tenantID)
-	if resolvedTenant != "" {
-		req.Header.Set("X-Tenant-ID", resolvedTenant)
-	}
-
-	token := normalizeBearerToken(contextprop.AuthTokenFromContext(ctx))
-	if token == "" {
-		token = c.staticAuthToken
-	}
-	if token == "" && c.oauthTS != nil {
-		oauthTok, err := mcpoauth.ResolveOutboundBearer(ctx, c.oauthTS)
-		if err != nil {
-			return fmt.Errorf("platform OAuth token: %w", err)
+func (c *Client) authorize(ctx context.Context, req *http.Request) error {
+	caller := contextprop.CallerFrom(ctx)
+	token := ""
+	switch c.auth {
+	case AuthStatic:
+		token = c.token
+	case AuthPlatform:
+		if token = caller.PlatformKey; token == "" {
+			token = c.token
 		}
-		token = normalizeBearerToken(oauthTok)
+		if token == "" {
+			return toolkit.Errorf(toolkit.CodeDenied, "no platform API key is bound to this MCP server")
+		}
+		req.Header.Set("X-Tenant-ID", caller.TenantID)
+	case AuthUser:
+		if token = caller.UserToken; token == "" {
+			return toolkit.Errorf(toolkit.CodeDenied, "this tool needs a signed-in user")
+		}
+		req.Header.Set("X-Tenant-ID", caller.TenantID)
 	}
-	if token != "" {
+	if token = strings.TrimSpace(token); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
-	} else if c.requireAuth {
-		return fmt.Errorf("missing bearer token for upstream request")
 	}
-
 	return nil
 }
 
-func (c *Client) resolveTenantID(ctx context.Context, tenantID string) string {
-	resolvedTenant := strings.TrimSpace(tenantID)
-	if resolvedTenant == "" {
-		resolvedTenant = contextprop.TenantIDFromContext(ctx)
-	}
-	if resolvedTenant == "" {
-		resolvedTenant = c.defaultTenantID
-	}
-	return strings.TrimSpace(resolvedTenant)
-}
-
-func (c *Client) endpoint(path string) (*url.URL, error) {
-	if c.baseURL == "" {
-		return nil, fmt.Errorf("upstream base url is required")
-	}
-
-	endpoint, err := url.Parse(c.baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid upstream url: %w", err)
-	}
-
-	path = strings.TrimSpace(path)
-	if path == "" {
-		path = "/"
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	endpoint.Path = path
-	return endpoint, nil
-}
-
-func normalizeBearerToken(token string) string {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return ""
-	}
-	if strings.HasPrefix(strings.ToLower(token), "bearer ") {
-		return strings.TrimSpace(token[7:])
-	}
-	return token
+func upstreamError(message string, cause error) error {
+	return &toolkit.Error{Code: toolkit.CodeUpstream, Message: message, Err: cause}
 }

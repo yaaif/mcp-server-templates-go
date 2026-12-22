@@ -39,6 +39,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.MCPPath != "/mcp" {
 		t.Fatalf("MCPPath mismatch: got %q", cfg.MCPPath)
 	}
+	if cfg.MCPSSEPath != "/sse" || !cfg.MCPSSEEnabled || !cfg.MCPStateless {
+		t.Fatalf("transport defaults mismatch: %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("defaults must be valid: %v", err)
+	}
 	if cfg.ServiceName != "template-mcp-service" {
 		t.Fatalf("ServiceName mismatch: got %q", cfg.ServiceName)
 	}
@@ -104,5 +110,13 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.ShutdownGraceTimeout != 17*time.Second {
 		t.Fatalf("ShutdownGraceTimeout mismatch: got %s", cfg.ShutdownGraceTimeout)
+	}
+}
+
+func TestValidateRejectsSharedTransportPath(t *testing.T) {
+	t.Setenv("MCP_PATH", "/mcp")
+	t.Setenv("MCP_SSE_PATH", "mcp/")
+	if err := Load().Validate(); err == nil {
+		t.Fatal("expected an error when both transports use one path")
 	}
 }

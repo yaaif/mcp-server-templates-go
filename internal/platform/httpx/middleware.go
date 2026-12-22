@@ -82,6 +82,9 @@ func WithRequestLogging(logger *slog.Logger, next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		level := slog.LevelInfo
+		if r.URL.Path == "/healthz" {
+			level = slog.LevelDebug
+		}
 		if status >= http.StatusBadRequest {
 			level = slog.LevelWarn
 		}
@@ -157,13 +160,11 @@ func (w *statusResponseWriter) Write(data []byte) (int, error) {
 	return written, err
 }
 
-func (w *statusResponseWriter) Flush() {
-	flusher, ok := w.ResponseWriter.(http.Flusher)
-	if !ok {
-		return
-	}
-	flusher.Flush()
-}
+// Unwrap lets http.ResponseController reach Flush, which both SSE streams need.
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Flush supports code that asserts http.Flusher directly.
+func (w *statusResponseWriter) Flush() { _ = http.NewResponseController(w.ResponseWriter).Flush() }
 
 func nextRequestID() string {
 	return fmt.Sprintf("req-%d", requestCounter.Add(1))
