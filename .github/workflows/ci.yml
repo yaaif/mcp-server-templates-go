@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: make image-test
       - run: make image
       - run: scripts/smoke-image.sh template-mcp-service:local 8095
 
