@@ -1,47 +1,35 @@
 package contextprop
 
 import (
+	"context"
 	"net/http"
-	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// WithForwardedContext extracts execution context headers set by agent-service
-// (X-Tenant-ID, X-User-ID, X-Session-ID, Authorization) and injects them into
-// the Go context so tool handlers can access them without requiring args.
-func WithForwardedContext(next http.Handler, defaultTenantID string) http.Handler {
+// HTTPMiddleware stores the caller of an HTTP request in its context. The SSE
+// transport needs this: its tool calls inherit the context of the GET request
+// that opened the stream.
+func HTTPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-
-		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-		if tenantID == "" {
-			tenantID = strings.TrimSpace(defaultTenantID)
-		}
-		ctx = ContextWithTenantID(ctx, tenantID)
-
-		userID := firstNonEmpty(
-			strings.TrimSpace(r.Header.Get("X-User-Email")),
-			strings.TrimSpace(r.Header.Get("X-User-ID")),
-		)
-		ctx = ContextWithUserID(ctx, userID)
-
-		sessionID := strings.TrimSpace(r.Header.Get("X-Session-ID"))
-		ctx = ContextWithSessionID(ctx, sessionID)
-
-		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-			token := strings.TrimSpace(authHeader[7:])
-			ctx = ContextWithAuthToken(ctx, token)
-		}
-
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(WithCaller(r.Context(), CallerFromHeader(r.Header))))
 	})
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
+// MCPMiddleware sets the caller for each MCP message. Streamable HTTP exposes
+// the headers of the exact request that carried the message, so two callers
+// that share a session never see each other's identity.
+func MCPMiddleware(defaultTenantID string) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			caller := CallerFrom(ctx)
+			if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+				caller = CallerFromHeader(extra.Header)
+			}
+			if caller.TenantID == "" {
+				caller.TenantID = defaultTenantID
+			}
+			return next(WithCaller(ctx, caller), method, req)
 		}
 	}
-	return ""
 }

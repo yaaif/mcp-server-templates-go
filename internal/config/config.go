@@ -1,25 +1,35 @@
-// Package config is a scaffold for service-specific configuration.
-//
-// New MCP servers keep platform settings in internal/platform/config and add
-// domain keys in a service-local config package (see attendance-mcp-service).
+// Package config holds this service's own settings. Settings shared by every
+// MCP server are in internal/platform/config.
 package config
 
 import (
 	"os"
 	"strings"
+
+	"github.com/yaaif/mcp-server-templates-go/internal/adapters/httpclient"
 )
 
-// ServiceConfig holds example domain settings. Copy and extend when creating
-// a new MCP server from this template.
+// ServiceConfig holds the settings of the sample upstream. Replace it with yours.
 type ServiceConfig struct {
-	UpstreamBaseURL   string
-	UpstreamAuthToken string
+	Upstream httpclient.Config
 }
 
-// Load reads domain settings from the process environment.
+// Load reads the settings from the environment.
 func Load() ServiceConfig {
-	return ServiceConfig{
-		UpstreamBaseURL:   strings.TrimSpace(os.Getenv("UPSTREAM_BASE_URL")),
-		UpstreamAuthToken: strings.TrimSpace(os.Getenv("UPSTREAM_AUTH_TOKEN")),
+	get := func(key string) string { return strings.TrimSpace(os.Getenv(key)) }
+
+	upstream := httpclient.Config{
+		BaseURL: get("UPSTREAM_BASE_URL"),
+		Auth:    httpclient.AuthMode(strings.ToLower(get("UPSTREAM_AUTH_MODE"))),
 	}
+	if upstream.Auth == "" {
+		upstream.Auth = httpclient.AuthNone
+	}
+	switch upstream.Auth {
+	case httpclient.AuthStatic:
+		upstream.Token = get("UPSTREAM_AUTH_TOKEN")
+	case httpclient.AuthPlatform:
+		upstream.Token = get("YAAIF_MCP_PLATFORM_API_KEY")
+	}
+	return ServiceConfig{Upstream: upstream}
 }

@@ -5,7 +5,7 @@
 #   ./scripts/rename-service.sh attendance
 #
 # Produces names:
-#   service folder / compose: attendance-mcp-service
+#   service folder / image:   attendance-mcp-service
 #   binary / cmd:             attendance-mcp-server
 #   go module:                github.com/yaaif/attendance-mcp-service
 set -euo pipefail
@@ -61,14 +61,8 @@ done < <(find . -type f \
   ! -name '*.sum' \
   -print0)
 
-# go.sum may reference the old module path via replace; refresh modules.
-if command -v go >/dev/null 2>&1; then
-  go mod tidy || true
-fi
-
 echo "Done. Next steps:"
-echo "  1. Review go.mod, Dockerfile, .env.example, AGENTS.md"
-echo "  2. cp .env.example .env && go test ./..."
-echo "  3. Place under yaaif-platform/mcp-servers/${SERVICE}/"
-echo "  4. Add compose block from docs/yaaif-compose.snippet.yml"
-echo "Note: default container port 8095 collides with platform doc-service; remap host port when integrating."
+echo "  1. go test ./..."
+echo "  2. Replace the sample tools in internal/domain/tools"
+echo "  3. Rewrite README.md for your service"
+echo "  4. Deploy: docs/deploy.md"

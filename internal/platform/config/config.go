@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -18,6 +19,10 @@ type Config struct {
 	ServiceHeartbeatEnabled  bool
 	ServiceHeartbeatInterval time.Duration
 	MCPPath                  string
+	MCPStateless             bool
+	MCPSSEEnabled            bool
+	MCPSSEPath               string
+	MCPToolTimeout           time.Duration
 	MCPServerName            string
 	MCPServerVersion         string
 	MCPAuthBearerToken       string
@@ -38,7 +43,7 @@ type Config struct {
 }
 
 func Load() *Config {
-	_ = godotenv.Load(".env", "../.env")
+	_ = godotenv.Load(".env") // optional; real environment variables win
 
 	httpAddr := strings.TrimSpace(os.Getenv("HTTP_ADDR"))
 	port := strings.TrimSpace(os.Getenv("PORT"))
@@ -50,11 +55,6 @@ func Load() *Config {
 	}
 	if httpAddr == "" {
 		httpAddr = ":" + port
-	}
-
-	mcpPath := getEnvWithDefault("MCP_PATH", "/mcp")
-	if !strings.HasPrefix(mcpPath, "/") {
-		mcpPath = "/" + mcpPath
 	}
 
 	serviceName := getEnvWithDefault("SERVICE_NAME", "template-mcp-service")
@@ -70,7 +70,11 @@ func Load() *Config {
 		PlatformVersion:          platformVersion,
 		ServiceHeartbeatEnabled:  getEnvBoolWithDefault("SERVICE_HEARTBEAT_ENABLED", true),
 		ServiceHeartbeatInterval: getEnvDurationWithDefault("SERVICE_HEARTBEAT_INTERVAL", 15*time.Second),
-		MCPPath:                  mcpPath,
+		MCPPath:                  normalizePath(getEnvWithDefault("MCP_PATH", "/mcp")),
+		MCPStateless:             getEnvBoolWithDefault("MCP_STATELESS", true),
+		MCPSSEEnabled:            getEnvBoolWithDefault("MCP_SSE_ENABLED", true),
+		MCPSSEPath:               normalizePath(getEnvWithDefault("MCP_SSE_PATH", "/sse")),
+		MCPToolTimeout:           getEnvDurationWithDefault("MCP_TOOL_TIMEOUT", 60*time.Second),
 		MCPServerName:            getEnvWithDefault("MCP_SERVER_NAME", serviceName),
 		MCPServerVersion:         mcpServerVersion,
 		MCPAuthBearerToken:       strings.TrimSpace(getEnvWithDefault("MCP_AUTH_BEARER_TOKEN", "")),
@@ -89,6 +93,30 @@ func Load() *Config {
 		KafkaSSLCAFile:           getEnvWithDefault("KAFKA_SSL_CA_FILE", ""),
 		ShutdownGraceTimeout:     getEnvDurationWithDefault("SHUTDOWN_GRACE_TIMEOUT", 10*time.Second),
 	}
+}
+
+// Validate reports settings that cannot work, so the process fails at startup
+// instead of on the first request.
+func (c *Config) Validate() error {
+	if c.MCPSSEEnabled && c.MCPSSEPath == c.MCPPath {
+		return fmt.Errorf("MCP_PATH and MCP_SSE_PATH must differ, both are %q", c.MCPPath)
+	}
+	for _, path := range []string{c.MCPPath, c.MCPSSEPath} {
+		if path == "/" || path == "/healthz" {
+			return fmt.Errorf("MCP path %q is reserved", path)
+		}
+	}
+	if c.MCPToolTimeout <= 0 {
+		return fmt.Errorf("MCP_TOOL_TIMEOUT must be positive")
+	}
+	if c.KafkaEnabled && len(c.KafkaBrokers) == 0 {
+		return fmt.Errorf("KAFKA_ENABLED needs KAFKA_BROKERS")
+	}
+	return nil
+}
+
+func normalizePath(path string) string {
+	return "/" + strings.Trim(strings.TrimSpace(path), "/")
 }
 
 func getEnvWithDefault(key, defaultValue string) string {

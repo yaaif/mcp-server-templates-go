@@ -4,22 +4,52 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.26.x"
-      - name: Test
-        env:
-          CGO_ENABLED: "1"
+          go-version: 1.26.x
+          check-latest: true
+      - run: make lint
+      - run: make test
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: make image
+      - run: scripts/smoke-image.sh template-mcp-service:local 8095
+
+  rename:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.x
+          check-latest: true
+      - name: A renamed service still builds and passes its tests
         run: |
+          ./scripts/rename-service.sh sample-domain
+          if grep -rnE 'template-mcp-serv|mcp-server-templates-go' . --exclude-dir=.git --exclude=rename-service.sh --exclude=ci.yml; then
+            echo "template names are left over" >&2
+            exit 1
+          fi
           go test ./...
-          (cd mcpoauth && go test ./...)
-      - name: Build
-        env:
-          CGO_ENABLED: "1"
-        run: go build -o /tmp/template-mcp-server ./cmd/template-mcp-server

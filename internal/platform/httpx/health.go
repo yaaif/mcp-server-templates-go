@@ -1,25 +1,21 @@
 package httpx
 
 import (
-	"fmt"
+	"encoding/json"
 	"net/http"
-	"strings"
 )
 
+// NewHealthHandler answers liveness and readiness probes. It does not check
+// the upstream service: a slow upstream must not make Kubernetes restart the pod.
 func NewHealthHandler(serviceName, serviceVersion, platformVersion string) http.Handler {
-	name := strings.TrimSpace(serviceName)
-	if name == "" {
-		name = "template-mcp-service"
-	}
+	body, _ := json.Marshal(map[string]string{
+		"status":           "ok",
+		"service":          serviceName,
+		"service_version":  serviceVersion,
+		"platform_version": platformVersion,
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(
-			w,
-			`{"status":"ok","service":"%s","service_version":"%s","platform_version":"%s"}`,
-			name,
-			strings.TrimSpace(serviceVersion),
-			strings.TrimSpace(platformVersion),
-		)
+		_, _ = w.Write(body)
 	})
 }

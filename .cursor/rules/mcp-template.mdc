@@ -1,37 +1,6 @@
 ---
-description: YAAIF Go MCP template — edit surfaces, naming, and platform rules
+description: YAA\F Go MCP server template
 alwaysApply: true
 ---
 
-# Go MCP template rules
-
-Canonical details: `AGENTS.md`.
-
-## Edit surfaces
-
-- Prefer: `internal/domain/tools/`, `internal/config/`, `cmd/*/main.go` (wiring only), `internal/adapters/`
-- Do not rewrite `internal/platform/` or `mcpoauth/` unless fixing a shared bug
-- No business logic dumped into `main.go`
-
-## Naming
-
-- Service folder / compose: kebab-case `*-mcp-service`
-- Binary / cmd: kebab-case `*-mcp-server`
-- Module: `github.com/yaaif/<service-folder>`
-- Tools: `snake_case` `<domain>_<verb>` (e.g. `attendance_list_records`)
-- Tool args (primary): `snake_case`; optional camelCase alias
-- Env: `SCREAMING_SNAKE_CASE`; compose host port `<SERVICE_SNAKE>_HOST_PORT`
-- Response / log keys: snake_case
-
-## Coding
-
-- Handlers: `(message string, payload map[string]any, err error)`
-- Parse args via `toolruntime`; wire clients via `tools.Deps`
-- Keep `/mcp` + `/healthz`; respect tenant/user/session headers
-- Add tests for new tools; never commit `.env`
-
-## Platform integrate
-
-- Land under `yaaif-platform/mcp-servers/<service>/`
-- Compose stub: `docs/yaaif-compose.snippet.yml`
-- Dockerfile uses `CGO_ENABLED=1`; default port `8095`
+Follow `AGENTS.md` in the repository root.
